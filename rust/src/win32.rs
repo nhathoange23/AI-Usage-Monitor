@@ -130,6 +130,8 @@ pub const BI_RGB: DWORD = 0;
 pub const STARTF_USESHOWWINDOW: DWORD = 0x0000_0001;
 pub const STARTF_USESTDHANDLES: DWORD = 0x0000_0100;
 pub const CREATE_NO_WINDOW_FLAG: DWORD = 0x0800_0000;
+pub const EXTENDED_STARTUPINFO_PRESENT: DWORD = 0x0008_0000;
+pub const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: usize = 0x0002_0016;
 pub const HANDLE_FLAG_INHERIT: DWORD = 0x0000_0001;
 pub const INFINITE_WAIT: DWORD = 0xFFFF_FFFF;
 
@@ -437,6 +439,19 @@ pub struct STARTUPINFOW {
 }
 
 #[repr(C)]
+#[derive(Copy, Clone)]
+pub struct COORD {
+    pub X: i16,
+    pub Y: i16,
+}
+
+#[repr(C)]
+pub struct STARTUPINFOEXW {
+    pub StartupInfo: STARTUPINFOW,
+    pub lpAttributeList: *mut c_void,
+}
+
+#[repr(C)]
 pub struct PROCESS_INFORMATION {
     pub hProcess: HANDLE,
     pub hThread: HANDLE,
@@ -481,6 +496,51 @@ extern "system" {
     pub fn WaitForSingleObject(hHandle: HANDLE, dwMilliseconds: DWORD) -> DWORD;
     pub fn TerminateProcess(hProcess: HANDLE, uExitCode: UINT) -> BOOL;
     pub fn CloseHandle(hObject: HANDLE) -> BOOL;
+    pub fn InitializeProcThreadAttributeList(
+        lpAttributeList: *mut c_void,
+        dwAttributeCount: DWORD,
+        dwFlags: DWORD,
+        lpSize: *mut usize,
+    ) -> BOOL;
+    pub fn UpdateProcThreadAttribute(
+        lpAttributeList: *mut c_void,
+        dwFlags: DWORD,
+        Attribute: usize,
+        lpValue: *mut c_void,
+        cbSize: usize,
+        lpPreviousValue: *mut c_void,
+        lpReturnSize: *mut usize,
+    ) -> BOOL;
+    pub fn DeleteProcThreadAttributeList(lpAttributeList: *mut c_void);
+}
+
+pub struct ConPtyApi {
+    pub CreatePseudoConsole: unsafe extern "system" fn(COORD, HANDLE, HANDLE, DWORD, *mut HANDLE) -> i32,
+    pub ClosePseudoConsole: unsafe extern "system" fn(HANDLE),
+}
+
+unsafe impl Sync for ConPtyApi {}
+unsafe impl Send for ConPtyApi {}
+
+pub fn conpty_api() -> Option<&'static ConPtyApi> {
+    static API: std::sync::OnceLock<Option<ConPtyApi>> = std::sync::OnceLock::new();
+    API.get_or_init(|| unsafe {
+        let lib = to_wide("kernel32.dll");
+        let h = LoadLibraryW(lib.as_ptr());
+        if h.is_null() {
+            return None;
+        }
+        let p_create = GetProcAddress(h, b"CreatePseudoConsole\0".as_ptr());
+        let p_close = GetProcAddress(h, b"ClosePseudoConsole\0".as_ptr());
+        if p_create.is_null() || p_close.is_null() {
+            return None;
+        }
+        Some(ConPtyApi {
+            CreatePseudoConsole: std::mem::transmute(p_create),
+            ClosePseudoConsole: std::mem::transmute(p_close),
+        })
+    })
+    .as_ref()
 }
 
 pub struct GdiPlusApi {
