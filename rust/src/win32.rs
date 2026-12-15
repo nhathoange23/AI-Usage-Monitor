@@ -127,6 +127,12 @@ pub const AC_SRC_ALPHA: u8 = 0x01;
 pub const DIB_RGB_COLORS: UINT = 0;
 pub const BI_RGB: DWORD = 0;
 
+pub const STARTF_USESHOWWINDOW: DWORD = 0x0000_0001;
+pub const STARTF_USESTDHANDLES: DWORD = 0x0000_0100;
+pub const CREATE_NO_WINDOW_FLAG: DWORD = 0x0800_0000;
+pub const HANDLE_FLAG_INHERIT: DWORD = 0x0000_0001;
+pub const INFINITE_WAIT: DWORD = 0xFFFF_FFFF;
+
 #[repr(C)]
 #[derive(Copy, Clone, Default)]
 pub struct SIZE {
@@ -401,6 +407,43 @@ extern "system" {
     pub fn Shell_NotifyIconW(dwMessage: DWORD, lpData: *const NOTIFYICONDATAW) -> BOOL;
 }
 
+#[repr(C)]
+pub struct SECURITY_ATTRIBUTES {
+    pub nLength: DWORD,
+    pub lpSecurityDescriptor: *mut c_void,
+    pub bInheritHandle: BOOL,
+}
+
+#[repr(C)]
+pub struct STARTUPINFOW {
+    pub cb: DWORD,
+    pub lpReserved: *mut u16,
+    pub lpDesktop: *mut u16,
+    pub lpTitle: *mut u16,
+    pub dwX: DWORD,
+    pub dwY: DWORD,
+    pub dwXSize: DWORD,
+    pub dwYSize: DWORD,
+    pub dwXCountChars: DWORD,
+    pub dwYCountChars: DWORD,
+    pub dwFillAttribute: DWORD,
+    pub dwFlags: DWORD,
+    pub wShowWindow: WORD,
+    pub cbReserved2: WORD,
+    pub lpReserved2: *mut u8,
+    pub hStdInput: HANDLE,
+    pub hStdOutput: HANDLE,
+    pub hStdError: HANDLE,
+}
+
+#[repr(C)]
+pub struct PROCESS_INFORMATION {
+    pub hProcess: HANDLE,
+    pub hThread: HANDLE,
+    pub dwProcessId: DWORD,
+    pub dwThreadId: DWORD,
+}
+
 #[link(name = "kernel32")]
 extern "system" {
     pub fn GetModuleHandleW(lpModuleName: *const u16) -> HINSTANCE;
@@ -409,6 +452,35 @@ extern "system" {
     pub fn GetLocalTime(lpSystemTime: *mut SYSTEMTIME);
     pub fn LoadLibraryW(lpLibFileName: *const u16) -> HINSTANCE;
     pub fn GetProcAddress(hModule: HINSTANCE, lpProcName: *const u8) -> *const c_void;
+    pub fn CreatePipe(
+        hReadPipe: *mut HANDLE,
+        hWritePipe: *mut HANDLE,
+        lpPipeAttributes: *const SECURITY_ATTRIBUTES,
+        nSize: DWORD,
+    ) -> BOOL;
+    pub fn SetHandleInformation(hObject: HANDLE, dwMask: DWORD, dwFlags: DWORD) -> BOOL;
+    pub fn CreateProcessW(
+        lpApplicationName: *const u16,
+        lpCommandLine: *mut u16,
+        lpProcessAttributes: *const SECURITY_ATTRIBUTES,
+        lpThreadAttributes: *const SECURITY_ATTRIBUTES,
+        bInheritHandles: BOOL,
+        dwCreationFlags: DWORD,
+        lpEnvironment: *mut c_void,
+        lpCurrentDirectory: *const u16,
+        lpStartupInfo: *const STARTUPINFOW,
+        lpProcessInformation: *mut PROCESS_INFORMATION,
+    ) -> BOOL;
+    pub fn ReadFile(
+        hFile: HANDLE,
+        lpBuffer: *mut u8,
+        nNumberOfBytesToRead: DWORD,
+        lpNumberOfBytesRead: *mut DWORD,
+        lpOverlapped: *mut c_void,
+    ) -> BOOL;
+    pub fn WaitForSingleObject(hHandle: HANDLE, dwMilliseconds: DWORD) -> DWORD;
+    pub fn TerminateProcess(hProcess: HANDLE, uExitCode: UINT) -> BOOL;
+    pub fn CloseHandle(hObject: HANDLE) -> BOOL;
 }
 
 pub struct GdiPlusApi {

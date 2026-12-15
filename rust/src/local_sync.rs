@@ -5,18 +5,16 @@
 use std::env;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::json_mini::parse_json;
 use crate::models::{format_iso_secs, now_local_secs, parse_iso_secs, AccountQuota};
+use crate::win32::*;
 
 const TAIL_BYTES: u64 = 128 * 1024;
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, Default)]
 pub struct QuotaWindow {
@@ -160,16 +158,75 @@ pub fn parse_agy_usage_json(raw: &str) -> Option<AgySnapshot> {
 }
 
 fn fetch_agy_once() -> Option<AgySnapshot> {
-    let out = Command::new("agy")
-        .args(["usage", "--json"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
+    // Spawn `agy usage --json` with BOTH CREATE_NO_WINDOW and STARTF_USESHOWWINDOW + SW_HIDE
+    // so neither `agy.exe` nor any child process flashes a console window.
+    let mut cmd_w = to_wide("agy usage --json");
+    unsafe {
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as DWORD,
+            lpSecurityDescriptor: std::ptr::null_mut(),
+            bInheritHandle: 1,
+        };
+        let mut h_read: HANDLE = std::ptr::null_mut();
+        let mut h_write: HANDLE = std::ptr::null_mut();
+        if CreatePipe(&mut h_read, &mut h_write, &sa, 0) == 0 {
+            return None;
+        }
+        let _ = SetHandleInformation(h_read, HANDLE_FLAG_INHERIT, 0);
+
+        let mut si: STARTUPINFOW = std::mem::zeroed();
+        si.cb = std::mem::size_of::<STARTUPINFOW>() as DWORD;
+        si.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
+        si.wShowWindow = SW_HIDE as WORD;
+        si.hStdInput = std::ptr::null_mut();
+        si.hStdOutput = h_write;
+        si.hStdError = std::ptr::null_mut();
+
+        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+        let ok = CreateProcessW(
+            std::ptr::null(),
+            cmd_w.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+            CREATE_NO_WINDOW_FLAG,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            &si,
+            &mut pi,
+        );
+        // Close write end in parent so ReadFile sees EOF when child exits
+        CloseHandle(h_write);
+
+        if ok == 0 {
+            CloseHandle(h_read);
+            return None;
+        }
+        CloseHandle(pi.hThread);
+
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let mut n: DWORD = 0;
+            if ReadFile(h_read, chunk.as_mut_ptr(), chunk.len() as DWORD, &mut n, std::ptr::null_mut()) == 0 || n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n as usize]);
+            if buf.len() > 1024 * 1024 {
+                break;
+            }
+        }
+        CloseHandle(h_read);
+
+        let wait_res = WaitForSingleObject(pi.hProcess, 20_000);
+        if wait_res != 0 {
+            let _ = TerminateProcess(pi.hProcess, 1);
+        }
+        CloseHandle(pi.hProcess);
+
+        let text = String::from_utf8_lossy(&buf);
+        parse_agy_usage_json(&text)
     }
-    let text = String::from_utf8_lossy(&out.stdout);
-    parse_agy_usage_json(&text)
 }
 
 pub fn start_agy_background_poller() {
