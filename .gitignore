@@ -1,0 +1,21 @@
+# Build artifacts
+/rust/target/
+/target/
+**/*.rs.bk
+*.pdb
+
+# Compiled executables (built locally or distributed via GitHub Releases)
+*.exe
+
+# Runtime user data & generated assets
+/data/
+*.ico
+*.tmp
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

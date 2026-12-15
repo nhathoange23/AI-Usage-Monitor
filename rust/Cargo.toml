@@ -1,0 +1,12 @@
+[package]
+name = "ai-usage-monitor"
+version = "1.0.0"
+edition = "2021"
+description = "Ultra-lightweight Windows GDI/GDI+ Taskbar & Tray AI subscription usage monitor"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
