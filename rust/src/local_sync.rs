@@ -157,10 +157,26 @@ pub fn parse_agy_usage_json(raw: &str) -> Option<AgySnapshot> {
     Some(snap)
 }
 
+fn hidden_desktop_name() -> Option<Vec<u16>> {
+    // Create a persistent invisible Win32 desktop once so any console/child window
+    // spawned by `agy.exe` is isolated off-screen and can NEVER flash on the user's desktop.
+    static HIDDEN_DESK: OnceLock<usize> = OnceLock::new();
+    let h = *HIDDEN_DESK.get_or_init(|| unsafe {
+        let name = to_wide("AIUsageHiddenDesk");
+        // DESKTOP_ALL_ACCESS / GENERIC_ALL (0x1000_0000) or 0x01FF
+        let desk = CreateDesktopW(name.as_ptr(), std::ptr::null(), std::ptr::null_mut(), 0, 0x01FF, std::ptr::null());
+        desk as usize
+    });
+    if h != 0 {
+        Some(to_wide("AIUsageHiddenDesk"))
+    } else {
+        None
+    }
+}
+
 fn fetch_agy_once() -> Option<AgySnapshot> {
-    // Run `agy usage --json` inside a headless Windows Pseudo-Console (ConPTY) so neither
-    // `agy.exe` nor ANY grandchild console process it spawns can ever flash a terminal window.
     let mut cmd_w = to_wide("agy usage --json");
+    let mut desk_w = hidden_desktop_name();
     unsafe {
         let sa = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as DWORD,
@@ -174,70 +190,16 @@ fn fetch_agy_once() -> Option<AgySnapshot> {
         }
         let _ = SetHandleInformation(h_out_read, HANDLE_FLAG_INHERIT, 0);
 
-        // Try headless ConPTY first (Windows 10 1809+ / Windows 11)
-        let mut hpc: HANDLE = std::ptr::null_mut();
-        let mut pty_in_w: HANDLE = std::ptr::null_mut();
-        let mut pty_out_r: HANDLE = std::ptr::null_mut();
-        let mut attr_buf: Vec<u8> = Vec::new();
-        let mut use_conpty = false;
-
-        if let Some(pty) = conpty_api() {
-            let mut pty_in_r: HANDLE = std::ptr::null_mut();
-            let mut pty_out_w: HANDLE = std::ptr::null_mut();
-            if CreatePipe(&mut pty_in_r, &mut pty_in_w, std::ptr::null(), 0) != 0
-                && CreatePipe(&mut pty_out_r, &mut pty_out_w, std::ptr::null(), 0) != 0
-            {
-                let hr = (pty.CreatePseudoConsole)(COORD { X: 120, Y: 30 }, pty_in_r, pty_out_w, 0, &mut hpc);
-                CloseHandle(pty_in_r);
-                CloseHandle(pty_out_w);
-                if hr == 0 && !hpc.is_null() {
-                    let mut size: usize = 0;
-                    InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut size);
-                    if size > 0 {
-                        attr_buf.resize(size, 0);
-                        if InitializeProcThreadAttributeList(attr_buf.as_mut_ptr() as *mut _, 1, 0, &mut size) != 0
-                            && UpdateProcThreadAttribute(
-                                attr_buf.as_mut_ptr() as *mut _,
-                                0,
-                                PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
-                                hpc,
-                                std::mem::size_of::<HANDLE>(),
-                                std::ptr::null_mut(),
-                                std::ptr::null_mut(),
-                            ) != 0
-                        {
-                            use_conpty = true;
-                        }
-                    }
-                }
-            } else {
-                if !pty_in_r.is_null() { CloseHandle(pty_in_r); }
-                if !pty_in_w.is_null() { CloseHandle(pty_in_w); pty_in_w = std::ptr::null_mut(); }
-                if !pty_out_r.is_null() { CloseHandle(pty_out_r); pty_out_r = std::ptr::null_mut(); }
-                if !pty_out_w.is_null() { CloseHandle(pty_out_w); }
-            }
+        let mut si: STARTUPINFOW = std::mem::zeroed();
+        si.cb = std::mem::size_of::<STARTUPINFOW>() as DWORD;
+        si.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
+        si.wShowWindow = SW_HIDE as WORD;
+        si.hStdInput = std::ptr::null_mut();
+        si.hStdOutput = h_out_write;
+        si.hStdError = std::ptr::null_mut();
+        if let Some(ref mut dw) = desk_w {
+            si.lpDesktop = dw.as_mut_ptr();
         }
-
-        let mut si_ex: STARTUPINFOEXW = std::mem::zeroed();
-        si_ex.StartupInfo.cb = if use_conpty {
-            std::mem::size_of::<STARTUPINFOEXW>() as DWORD
-        } else {
-            std::mem::size_of::<STARTUPINFOW>() as DWORD
-        };
-        si_ex.StartupInfo.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
-        si_ex.StartupInfo.wShowWindow = SW_HIDE as WORD;
-        si_ex.StartupInfo.hStdInput = std::ptr::null_mut();
-        si_ex.StartupInfo.hStdOutput = h_out_write;
-        si_ex.StartupInfo.hStdError = std::ptr::null_mut();
-        if use_conpty {
-            si_ex.lpAttributeList = attr_buf.as_mut_ptr() as *mut _;
-        }
-
-        let flags = if use_conpty {
-            EXTENDED_STARTUPINFO_PRESENT
-        } else {
-            CREATE_NO_WINDOW_FLAG
-        };
 
         let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
         let ok = CreateProcessW(
@@ -246,45 +208,19 @@ fn fetch_agy_once() -> Option<AgySnapshot> {
             std::ptr::null(),
             std::ptr::null(),
             1,
-            flags,
+            CREATE_NO_WINDOW_FLAG,
             std::ptr::null_mut(),
             std::ptr::null(),
-            &si_ex.StartupInfo,
+            &si,
             &mut pi,
         );
         CloseHandle(h_out_write);
 
-        if use_conpty {
-            DeleteProcThreadAttributeList(attr_buf.as_mut_ptr() as *mut _);
-        }
-
         if ok == 0 {
             CloseHandle(h_out_read);
-            if !hpc.is_null() {
-                if let Some(pty) = conpty_api() { (pty.ClosePseudoConsole)(hpc); }
-            }
-            if !pty_in_w.is_null() { CloseHandle(pty_in_w); }
-            if !pty_out_r.is_null() { CloseHandle(pty_out_r); }
             return None;
         }
         CloseHandle(pi.hThread);
-
-        // Drain ConPTY output pipe in a tiny helper thread so child processes never block on CONOUT$
-        if !pty_out_r.is_null() {
-            let drain_h = pty_out_r as usize;
-            pty_out_r = std::ptr::null_mut();
-            thread::spawn(move || {
-                let h = drain_h as HANDLE;
-                let mut discard = [0u8; 1024];
-                loop {
-                    let mut n: DWORD = 0;
-                    if ReadFile(h, discard.as_mut_ptr(), discard.len() as DWORD, &mut n, std::ptr::null_mut()) == 0 || n == 0 {
-                        break;
-                    }
-                }
-                CloseHandle(h);
-            });
-        }
 
         let mut buf = Vec::new();
         let mut chunk = [0u8; 4096];
@@ -305,11 +241,6 @@ fn fetch_agy_once() -> Option<AgySnapshot> {
             let _ = TerminateProcess(pi.hProcess, 1);
         }
         CloseHandle(pi.hProcess);
-
-        if !hpc.is_null() {
-            if let Some(pty) = conpty_api() { (pty.ClosePseudoConsole)(hpc); }
-        }
-        if !pty_in_w.is_null() { CloseHandle(pty_in_w); }
 
         let text = String::from_utf8_lossy(&buf);
         parse_agy_usage_json(&text)

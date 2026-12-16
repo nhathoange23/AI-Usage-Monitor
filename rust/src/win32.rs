@@ -361,6 +361,15 @@ extern "system" {
     pub fn GetSystemMetrics(nIndex: i32) -> i32;
     pub fn GetDC(hWnd: HWND) -> HDC;
     pub fn ReleaseDC(hWnd: HWND, hDC: HDC) -> i32;
+    pub fn CreateDesktopW(
+        lpszDesktop: *const u16,
+        lpszDevice: *const u16,
+        pDevmode: *mut c_void,
+        dwFlags: DWORD,
+        dwDesiredAccess: DWORD,
+        lpsa: *const SECURITY_ATTRIBUTES,
+    ) -> HANDLE;
+    pub fn CloseDesktop(hDesktop: HANDLE) -> BOOL;
     pub fn UpdateLayeredWindow(
         hWnd: HWND,
         hdcDst: HDC,

@@ -120,24 +120,10 @@ impl AppState {
         self.width = w;
         self.height = h;
 
-        // Always pinned directly to the left of the Windows system tray chevron
-        let margin = (8.0 * scale).round() as i32;
-        let mut wx = if let Some(notify) = get_tray_notify_rect() {
-            if notify.left > tb.left + w + margin {
-                notify.left - w - margin
-            } else {
-                tb.right - w - (220.0 * scale).round() as i32
-            }
-        } else {
-            tb.right - w - (220.0 * scale).round() as i32
-        };
-        let mut wy = tb.top + ((tb_h - h) / 2).max(0);
-
-        wx = wx.clamp(0, (tb.right - w - 4).max(0));
-        wy = wy.clamp(0, (tb.bottom - h).max(0));
-        // Store coordinates relative to Shell_TrayWnd (native taskbar child!)
-        self.win_x = (wx - tb.left).max(0);
-        self.win_y = (wy - tb.top).max(0);
+        // Always pinned cleanly on the left side of the Windows Taskbar (Shell_TrayWnd child)
+        let left_margin = (12.0 * scale).round() as i32;
+        self.win_x = left_margin.max(0);
+        self.win_y = ((tb_h - h) / 2).max(0);
     }
 
     fn render(&mut self) {
